@@ -420,6 +420,16 @@
           </div>
           <div class="hero-actions">
             <select
+              id="campaignSelect"
+              class="type-select"
+              onchange="changeCampaign()"
+              aria-label="Campaign"
+            >
+              <option value="hcmc">HCMC</option>
+              <option value="earlier">Delhi / Bangalore</option>
+              <option value="all">All campaigns</option>
+            </select>
+            <select
               id="logTypeSelect"
               class="type-select"
               onchange="changeLogType()"
@@ -620,6 +630,13 @@
       };
 
       let activeLogType = "noise";
+      const campaignParam = new URLSearchParams(window.location.search).get(
+        "campaign",
+      );
+      let activeCampaign = ["hcmc", "earlier", "all"].includes(campaignParam)
+        ? campaignParam
+        : "hcmc";
+      const HCMC_TRACKING_START = Date.parse("2026-11-25T00:00:00+07:00");
       let editingLogId = null;
 
       let allLogs = [];
@@ -691,6 +708,32 @@
 
       function photoSrc(log) {
         return log.photo_url || log.photo_data_url || "";
+      }
+
+      function campaignForLog(log) {
+        const itineraryId = String(log.itinerary_id || "").toLowerCase();
+        const photoPath = String(log.photo_path || "").toLowerCase();
+        return itineraryId.startsWith("hcmc_") || photoPath.startsWith("hcmc/")
+          ? "hcmc"
+          : "earlier";
+      }
+
+      function campaignLogs() {
+        const selectedLogs = activeCampaign === "all"
+          ? allLogs
+          : allLogs.filter((log) => campaignForLog(log) === activeCampaign);
+
+        return selectedLogs.filter((log) => {
+          if (campaignForLog(log) !== "hcmc") return true;
+          const capturedAt = Date.parse(log.captured_at);
+          return Number.isFinite(capturedAt) && capturedAt >= HCMC_TRACKING_START;
+        });
+      }
+
+      function campaignLabel(campaign = activeCampaign) {
+        if (campaign === "hcmc") return "HCMC";
+        if (campaign === "earlier") return "Delhi / Bangalore";
+        return "All campaigns";
       }
 
       function getAddressForLog(log) {
@@ -789,7 +832,7 @@
           .toLowerCase();
         const photoFilter = document.getElementById("photoFilter").value;
 
-        return allLogs.filter((log) => {
+        return campaignLogs().filter((log) => {
           const matchesDay = day ? String(log.day) === String(day) : true;
           const combined = config.searchFields
             .map((field) => log[field] || "")
@@ -811,8 +854,9 @@
       function render() {
         const logs = filteredLogs();
         const list = document.getElementById("list");
+        updateStats(logs);
         document.getElementById("resultInfo").textContent =
-          `${logs.length} log${logs.length === 1 ? "" : "s"} shown`;
+          `${logs.length} ${campaignLabel()} log${logs.length === 1 ? "" : "s"} shown`;
 
         if (!logs.length) {
           list.innerHTML = `<div class="card empty">No logs found for the selected filters.</div>`;
@@ -839,6 +883,7 @@
 
                 <div class="chips">
                   ${LOG_CONFIG[activeLogType].metricChips(l)}
+                  <span class="chip">${escapeHtml(campaignLabel(campaignForLog(l)))}</span>
                   <span class="chip address">${escapeHtml(getAddressForLog(l))}</span>
                 </div>
 
@@ -978,7 +1023,7 @@
           .replace(/[:T]/g, "-");
 
         link.href = url;
-        link.download = `${config.csvFilePrefix}-${stamp}.csv`;
+        link.download = `${config.csvFilePrefix}-${activeCampaign}-${stamp}.csv`;
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -987,9 +1032,13 @@
 
       function applyDashboardConfig() {
         const config = LOG_CONFIG[activeLogType];
-        document.getElementById("dashboardTitle").textContent = config.title;
+        document.getElementById("dashboardTitle").textContent =
+          `${campaignLabel()} · ${config.title}`;
         document.getElementById("dashboardSubtitle").textContent =
-          config.subtitle;
+          activeCampaign === "hcmc"
+            ? `${config.subtitle} Showing HCMC logs from 25 November 2026.`
+            : config.subtitle;
+        document.getElementById("campaignSelect").value = activeCampaign;
         document.getElementById("searchInput").placeholder =
           activeLogType === "noise"
             ? "Search trip, note, day..."
@@ -1003,16 +1052,27 @@
         reloadDashboard();
       }
 
+      function changeCampaign() {
+        activeCampaign = document.getElementById("campaignSelect").value;
+        const url = new URL(window.location.href);
+        url.searchParams.set("campaign", activeCampaign);
+        window.history.replaceState({}, "", url);
+        document.getElementById("dayFilter").value = "";
+        setupFilter(campaignLogs());
+        applyDashboardConfig();
+        render();
+        hydrateAddresses(campaignLogs()).then(render);
+      }
+
       async function reloadDashboard() {
         document.getElementById("list").innerHTML =
           `<div class="card empty">Loading logs...</div>`;
         applyDashboardConfig();
         try {
           allLogs = await fetchLogs();
-          setupFilter(allLogs);
-          updateStats(allLogs);
+          setupFilter(campaignLogs());
           render();
-          hydrateAddresses(allLogs).then(render);
+          hydrateAddresses(campaignLogs()).then(render);
         } catch (err) {
           console.error(err);
           document.getElementById("list").innerHTML =
@@ -1026,6 +1086,7 @@
       document.getElementById("searchInput").addEventListener("input", render);
       document.getElementById("photoFilter").addEventListener("change", render);
 
+      document.getElementById("campaignSelect").value = activeCampaign;
       reloadDashboard();
     </script>
   </body>
