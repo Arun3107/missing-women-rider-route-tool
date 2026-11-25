@@ -147,6 +147,49 @@ body {
   background: #f97316;
   color: white;
 }
+.day-tracking {
+  margin: 12px 0 4px;
+  padding: 12px;
+  border: 1px solid #dbeafe;
+  border-radius: 14px;
+  background: #eff6ff;
+}
+.day-time-grid,
+.day-time-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.day-time-grid {
+  margin-bottom: 10px;
+}
+.day-time-grid div {
+  display: grid;
+  gap: 3px;
+}
+.day-time-grid span {
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.day-time-grid strong {
+  color: #0f172a;
+  font-size: 12px;
+}
+.start-day {
+  background: #2563eb;
+  color: white;
+}
+.end-day {
+  background: #dc2626;
+  color: white;
+}
+.day-time-actions .btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
 .noise-panel {
   display: none;
   position: fixed;

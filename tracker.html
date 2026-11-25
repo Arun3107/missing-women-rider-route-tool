@@ -378,8 +378,8 @@
           <div>
             <div class="panel-title">Execution Tracker</div>
             <div class="panel-note">
-              Auto fields come from plan and noise logs. Manual fields save
-              automatically after edits.
+              Start/end times come from the rider app. Manual corrections save
+              separately without replacing the original timestamps.
             </div>
           </div>
           <div class="panel-note" id="lastLoaded">Loading...</div>
@@ -501,6 +501,8 @@
             hour: "2-digit",
             minute: "2-digit",
             hour12: false,
+            timeZone:
+              campaign === "hcmc" ? "Asia/Ho_Chi_Minh" : undefined,
           });
         }
 
@@ -584,6 +586,18 @@
             const coveredSet = new Set(covered);
 
             const t = tracker.find((x) => x.day == d.day) || {};
+            const displayedStart = t.start_time_manual || t.started_at;
+            const displayedEnd = t.end_time || t.ended_at;
+            const startSource = t.start_time_manual
+              ? `Manual · original ${formatTime24(t.started_at) || "not recorded"}`
+              : t.started_at
+                ? "Automatic"
+                : "Not recorded";
+            const endSource = t.end_time
+              ? `Manual · original ${formatTime24(t.ended_at) || "not recorded"}`
+              : t.ended_at
+                ? "Automatic"
+                : "Not recorded";
 
             const pending = itineraries.filter((i) => !coveredSet.has(i));
             totalCoveredCount += covered.length;
@@ -601,13 +615,13 @@
         <td><span class="num-pill">${plannedCount}</span></td>
         <td><span class="planned-metric">${Number(plannedKm).toFixed ? Number(plannedKm).toFixed(1) : plannedKm} km</span></td>
         <td><span class="time-muted">${plannedTime}</span></td>
-        <td><input value="${formatTime24(t.start_time_manual || t.start_time)}" data-field="start" data-day="${d.day}" onchange="autoSave(${d.day})" placeholder="08:30" maxlength="5" /></td>
-        <td><input class="covered-input" value="${covered.join(",")}" data-field="covered" data-day="${d.day}" onchange="autoSave(${d.day})"/></td>
+        <td><input value="${formatTime24(displayedStart)}" data-field="start" data-day="${d.day}" onchange="autoSave(${d.day}, 'start')" placeholder="08:30" maxlength="5" /><div class="time-muted">${startSource}</div></td>
+        <td><input class="covered-input" value="${covered.join(",")}" data-field="covered" data-day="${d.day}" onchange="autoSave(${d.day}, 'covered')"/></td>
         <td><span class="status-pill ${pendingClass}">${pending.length}</span></td>
-        <td><input value="${t.km_covered || ""}" data-field="km" data-day="${d.day}" onchange="autoSave(${d.day})"/></td>
-        <td><input value="${formatTime24(t.end_time)}" data-field="end" data-day="${d.day}" onchange="autoSave(${d.day})" placeholder="18:55" maxlength="5" /></td>
+        <td><input value="${t.km_covered || ""}" data-field="km" data-day="${d.day}" onchange="autoSave(${d.day}, 'km')"/></td>
+        <td><input value="${formatTime24(displayedEnd)}" data-field="end" data-day="${d.day}" onchange="autoSave(${d.day}, 'end')" placeholder="18:55" maxlength="5" /><div class="time-muted">${endSource}</div></td>
         <td>
-          <select class="upload-select" data-field="upload" data-day="${d.day}" onchange="autoSave(${d.day})">
+          <select class="upload-select" data-field="upload" data-day="${d.day}" onchange="autoSave(${d.day}, 'upload')">
             <option ${t.cloud_upload_done == "No" ? "selected" : ""}>No</option>
             <option ${t.cloud_upload_done == "Yes" ? "selected" : ""}>Yes</option>
           </select>
@@ -647,30 +661,42 @@
 
       const debounceTimers = {};
 
-      function autoSave(day) {
-        if (debounceTimers[day]) {
-          clearTimeout(debounceTimers[day]);
+      function autoSave(day, field) {
+        const timerKey = `${day}:${field}`;
+        if (debounceTimers[timerKey]) {
+          clearTimeout(debounceTimers[timerKey]);
         }
 
-        debounceTimers[day] = setTimeout(() => {
-          saveRow(day);
+        debounceTimers[timerKey] = setTimeout(() => {
+          saveRow(day, field);
         }, 500);
       }
 
-      async function saveRow(day) {
-        const inputs = document.querySelectorAll(`[data-day='${day}']`);
+      async function saveRow(day, field) {
+        const input = document.querySelector(
+          `[data-day='${day}'][data-field='${field}']`,
+        );
+        if (!input) return;
         const payload = { day };
 
-        inputs.forEach((i) => {
-          if (i.dataset.field === "covered")
-            payload.itineraries_covered = i.value;
-          if (i.dataset.field === "start") payload.start_time_manual = i.value;
-          if (i.dataset.field === "km") {
-            payload.km_covered = i.value.trim() === "" ? null : Number(i.value);
+        if (field === "covered") payload.itineraries_covered = input.value;
+        if (field === "start") {
+          payload.start_time_manual = input.value || null;
+          if (campaign === "hcmc") {
+            payload.start_override_updated_at = new Date().toISOString();
           }
-          if (i.dataset.field === "end") payload.end_time = i.value;
-          if (i.dataset.field === "upload") payload.cloud_upload_done = i.value;
-        });
+        }
+        if (field === "km") {
+          payload.km_covered =
+            input.value.trim() === "" ? null : Number(input.value);
+        }
+        if (field === "end") {
+          payload.end_time = input.value || null;
+          if (campaign === "hcmc") {
+            payload.end_override_updated_at = new Date().toISOString();
+          }
+        }
+        if (field === "upload") payload.cloud_upload_done = input.value;
 
         const res = await fetch(
           `${SUPABASE_URL}/rest/v1/${TRACKER_CONFIG.table}?on_conflict=day`,

@@ -1,8 +1,15 @@
-const state = { plan: null, openDay: null, currentTrip: null };
+const state = {
+  plan: null,
+  openDay: null,
+  currentTrip: null,
+  dayTracker: {},
+};
 const $ = (s) => document.querySelector(s);
 const storageKey = window.RIDER_STORAGE_KEY || "missingWomenRiderState";
 // Campaigns share one photo bucket and reuse day numbers; Delhi keeps the bare path.
 const campaignPrefix = window.RIDER_CAMPAIGN ? `${window.RIDER_CAMPAIGN}/` : "";
+const isHcmcCampaign = window.RIDER_CAMPAIGN === "hcmc";
+const pendingDayEventsKey = `${storageKey}:pending-day-events`;
 
 const SUPABASE_URL = "https://rpkmdnqkhfbbvuzlvozs.supabase.co";
 const SUPABASE_ANON_KEY =
@@ -35,6 +42,147 @@ function loadState() {
 }
 function saveState(s) {
   localStorage.setItem(storageKey, JSON.stringify(s));
+}
+
+function loadPendingDayEvents() {
+  try {
+    return JSON.parse(localStorage.getItem(pendingDayEventsKey) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function savePendingDayEvents(events) {
+  localStorage.setItem(pendingDayEventsKey, JSON.stringify(events));
+}
+
+function applyPendingDayEvents() {
+  loadPendingDayEvents().forEach((event) => {
+    const current = state.dayTracker[event.day] || { day: event.day };
+    if (event.action === "start" && !current.started_at) {
+      current.started_at = event.occurredAt;
+      current.start_pending = true;
+    }
+    if (event.action === "end" && !current.ended_at) {
+      current.ended_at = event.occurredAt;
+      current.end_pending = true;
+    }
+    state.dayTracker[event.day] = current;
+  });
+}
+
+async function fetchHcmcDayTracker() {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/hcmc_day_tracker?select=*&order=day.asc`,
+    {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+    },
+  );
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`HCMC tracker fetch failed: ${res.status} ${text}`);
+  }
+
+  return res.json();
+}
+
+function setHcmcDayTracker(rows) {
+  state.dayTracker = Object.fromEntries(
+    rows.map((row) => [String(row.day), row]),
+  );
+  applyPendingDayEvents();
+}
+
+async function sendHcmcDayEvent(event) {
+  const functionName =
+    event.action === "start" ? "start_hcmc_day" : "end_hcmc_day";
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${functionName}`, {
+    method: "POST",
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      p_day: event.day,
+      p_occurred_at: event.occurredAt,
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Day ${event.action} failed: ${res.status} ${text}`);
+  }
+}
+
+let syncingDayEvents = false;
+async function syncPendingDayEvents() {
+  if (!isHcmcCampaign || syncingDayEvents) return null;
+  syncingDayEvents = true;
+
+  const pending = loadPendingDayEvents();
+  const remaining = [];
+  let synced = 0;
+
+  for (const event of pending) {
+    try {
+      await sendHcmcDayEvent(event);
+      synced += 1;
+    } catch (err) {
+      console.warn("Day event remains queued", err);
+      remaining.push(event);
+    }
+  }
+
+  savePendingDayEvents(remaining);
+
+  try {
+    setHcmcDayTracker(await fetchHcmcDayTracker());
+  } catch (err) {
+    console.warn("Could not refresh HCMC day tracker", err);
+    applyPendingDayEvents();
+  } finally {
+    syncingDayEvents = false;
+    render();
+  }
+
+  return { synced, remaining: remaining.length };
+}
+
+async function recordDayBoundary(day, action) {
+  const current = state.dayTracker[String(day)] || {};
+  if (action === "end" && !current.started_at) {
+    showToast("Start the day before ending it");
+    return;
+  }
+
+  const field = action === "start" ? "started_at" : "ended_at";
+  if (current[field]) return;
+
+  if (
+    action === "end" &&
+    !window.confirm(`End Day ${day} now? This records the official end time.`)
+  ) {
+    return;
+  }
+
+  const events = loadPendingDayEvents();
+  events.push({ day, action, occurredAt: new Date().toISOString() });
+  savePendingDayEvents(events);
+  applyPendingDayEvents();
+  render();
+  showToast(`Saving Day ${day} ${action} time...`);
+
+  const result = await syncPendingDayEvents();
+  if (result?.remaining) {
+    showToast("Saved on this device; will sync when online");
+  } else {
+    showToast(`Day ${day} ${action} time saved`);
+  }
 }
 
 async function saveNoiseLogToSupabase(entry) {
@@ -256,8 +404,54 @@ function fmt(n) {
 async function init() {
   const res = await fetch("./plan.json");
   state.plan = await res.json();
+
+  if (isHcmcCampaign) {
+    try {
+      setHcmcDayTracker(await fetchHcmcDayTracker());
+    } catch (err) {
+      console.warn("HCMC tracker is temporarily offline", err);
+      applyPendingDayEvents();
+    }
+  }
+
   render();
+
+  if (isHcmcCampaign) {
+    syncPendingDayEvents();
+    window.addEventListener("online", syncPendingDayEvents);
+  }
 }
+
+function formatHcmcTime(value) {
+  if (!value) return "--";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(value));
+}
+
+function renderDayTracking(day) {
+  const tracker = state.dayTracker[String(day)] || {};
+  const started = Boolean(tracker.started_at);
+  const ended = Boolean(tracker.ended_at);
+  const startPending = tracker.start_pending ? " · pending sync" : "";
+  const endPending = tracker.end_pending ? " · pending sync" : "";
+
+  return `
+    <div class="day-tracking">
+      <div class="day-time-grid">
+        <div><span>Started</span><strong>${formatHcmcTime(tracker.started_at)}${startPending}</strong></div>
+        <div><span>Ended</span><strong>${formatHcmcTime(tracker.ended_at)}${endPending}</strong></div>
+      </div>
+      <div class="day-time-actions">
+        <button class="btn start-day" onclick="recordDayBoundary(${day}, 'start')" ${started ? "disabled" : ""}>${started ? "Day Started" : "Start Day"}</button>
+        <button class="btn end-day" onclick="recordDayBoundary(${day}, 'end')" ${!started || ended ? "disabled" : ""}>${ended ? "Day Ended" : "End Day"}</button>
+      </div>
+    </div>`;
+}
+
 function render() {
   const saved = loadState();
   const days = state.plan.days
@@ -277,6 +471,8 @@ function render() {
       <span>🛣 ${fmt(d.googleRoadKm || d.actualDayKm || d.estimatedCoverageKm)} km</span>
       <span>⏱ ${d.googleDurationText || "--"}</span>
     </div>
+
+    ${isHcmcCampaign ? renderDayTracking(d.day) : ""}
 
     <button class="btn toggle" onclick="toggleDay(${d.day})">
       ${state.openDay === d.day ? "Hide Trips" : "View Trips"}
@@ -314,7 +510,7 @@ function render() {
     )
     .join("");
   document.querySelector("#app").innerHTML =
-    `<div class="app"><header class="topbar"><div><h1>Missing Women Rider Routes</h1><p>Fixed 15-day plan - Current Location continues from the rider’s actual position</p></div><button class="export-link" onclick="exportNoiseLogs()">Export Report</button></header><div class="day-list">${days}</div></div>${noisePanel()}${pollutionPanel()}<div id="toast" class="toast hidden"></div>`;
+    `<div class="app"><header class="topbar"><div><h1>${isHcmcCampaign ? "HCMC Rider Routes" : "Missing Women Rider Routes"}</h1><p>${isHcmcCampaign ? "12-day field plan · Start and end each day here" : "Fixed 15-day plan - Current Location continues from the rider’s actual position"}</p></div><button class="export-link" onclick="exportNoiseLogs()">Export Report</button></header><div class="day-list">${days}</div></div>${noisePanel()}${pollutionPanel()}<div id="toast" class="toast hidden"></div>`;
 }
 function toggleDay(day) {
   state.openDay = state.openDay === day ? null : day;
