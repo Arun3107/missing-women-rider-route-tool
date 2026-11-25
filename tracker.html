@@ -344,13 +344,13 @@
       <section class="hero">
         <div class="hero-row">
           <div>
-            <h1>Day Tracker</h1>
-            <p class="subtitle">
+            <h1 id="trackerTitle">Day Tracker</h1>
+            <p class="subtitle" id="trackerSubtitle">
               Operations view for planned route execution, field coverage,
               mileage, end time, and cloud upload status.
             </p>
           </div>
-          <div class="hero-pill">Auto-saves enabled</div>
+          <div class="hero-pill" id="campaignPill">Auto-saves enabled</div>
         </div>
 
         <div class="stats">
@@ -413,14 +413,45 @@
       const SUPABASE_KEY =
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJwa21kbnFraGZiYnZ1emx2b3pzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTc1MDgwMTksImV4cCI6MjA3MzA4NDAxOX0.OZ4anxunvuVAypmoURVxmsPIeQv6aniGh6jRZdIU104";
 
+      const campaign = new URLSearchParams(window.location.search).get(
+        "campaign",
+      );
+      const TRACKER_CONFIG =
+        campaign === "hcmc"
+          ? {
+              name: "HCMC",
+              planUrl: "/hcmc/plan.json",
+              table: "hcmc_day_tracker",
+              itineraryPrefix: "hcmc_",
+              trackingStart: "2026-11-24T17:00:00.000Z",
+            }
+          : {
+              name: "Delhi / Bangalore",
+              planUrl: "/plan.json",
+              table: "day_tracker",
+              itineraryPrefix: null,
+              trackingStart: null,
+            };
+
+      document.title = `${TRACKER_CONFIG.name} Day Tracker`;
+      document.getElementById("trackerTitle").textContent =
+        `${TRACKER_CONFIG.name} Day Tracker`;
+      document.getElementById("campaignPill").textContent =
+        `${TRACKER_CONFIG.name} · Auto-saves enabled`;
+      if (campaign === "hcmc") {
+        document.getElementById("trackerSubtitle").textContent =
+          "HCMC route execution from 25 November 2026, with isolated day-by-day progress records.";
+      }
+
       async function fetchPlan() {
-        const res = await fetch("/plan.json");
+        const res = await fetch(TRACKER_CONFIG.planUrl);
+        if (!res.ok) throw new Error(`Plan fetch failed: ${res.status}`);
         return res.json();
       }
 
       async function fetchTracker() {
         const res = await fetch(
-          `${SUPABASE_URL}/rest/v1/day_tracker?select=*`,
+          `${SUPABASE_URL}/rest/v1/${TRACKER_CONFIG.table}?select=*`,
           {
             headers: {
               apikey: SUPABASE_KEY,
@@ -428,16 +459,29 @@
             },
           },
         );
+        if (!res.ok) throw new Error(`Tracker fetch failed: ${res.status}`);
         return res.json();
       }
 
       async function fetchLogs() {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/noise_logs?select=*`, {
+        const params = new URLSearchParams({ select: "*" });
+        if (TRACKER_CONFIG.itineraryPrefix) {
+          params.set(
+            "itinerary_id",
+            `like.${TRACKER_CONFIG.itineraryPrefix}*`,
+          );
+        }
+        if (TRACKER_CONFIG.trackingStart) {
+          params.set("captured_at", `gte.${TRACKER_CONFIG.trackingStart}`);
+        }
+
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/noise_logs?${params}`, {
           headers: {
             apikey: SUPABASE_KEY,
             Authorization: `Bearer ${SUPABASE_KEY}`,
           },
         });
+        if (!res.ok) throw new Error(`Noise log fetch failed: ${res.status}`);
         return res.json();
       }
 
@@ -629,7 +673,7 @@
         });
 
         const res = await fetch(
-          `${SUPABASE_URL}/rest/v1/day_tracker?on_conflict=day`,
+          `${SUPABASE_URL}/rest/v1/${TRACKER_CONFIG.table}?on_conflict=day`,
           {
             method: "POST",
             headers: {
